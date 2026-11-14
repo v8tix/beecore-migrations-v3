@@ -3,7 +3,6 @@ DROP INDEX IF EXISTS ordering.ordering_partition_unpublished_idx;
 DROP INDEX IF EXISTS ordering.ordering_unpublished_idx;
 DROP TABLE IF EXISTS ordering.outbox;
 DROP TABLE IF EXISTS ordering.inbox;
-DROP TABLE IF EXISTS ordering.snapshots;
 DROP INDEX IF EXISTS ordering.idx_events_caused_by;
 DROP INDEX IF EXISTS ordering.idx_events_correlation_id;
 DROP INDEX IF EXISTS ordering.idx_events_causation_id;

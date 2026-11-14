@@ -3,7 +3,6 @@ DROP INDEX IF EXISTS stores.stores_partition_unpublished_idx;
 DROP INDEX IF EXISTS stores.stores_unpublished_idx;
 DROP TABLE IF EXISTS stores.outbox;
 DROP TABLE IF EXISTS stores.inbox;
-DROP TABLE IF EXISTS stores.snapshots;
 DROP INDEX IF EXISTS stores.idx_events_caused_by;
 DROP INDEX IF EXISTS stores.idx_events_correlation_id;
 DROP INDEX IF EXISTS stores.idx_events_causation_id;
