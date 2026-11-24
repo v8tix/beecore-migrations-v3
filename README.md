@@ -166,6 +166,8 @@ make migrations/prod/debug   # shows config without exposing the password
 | 000004 | `ordering` | Orders (incl. `store_id` + `UNIQUE(basket_id, store_id)` — natural idempotency key for CreateOrder retries), events, inbox/outbox |
 | 000005 | `payments` | Payments, invoices, inbox/outbox |
 | 000006 | `stores` | Stores, products, full-text search, events |
+| 000007 | `stores` | Adds `taxonomies` table + `products.category_id`/`category_name` |
+| 000008 | `stores`, `public` | Adds the `spanish_unaccent` search config (see below) |
 
 ## Custom SQL Functions
 
@@ -203,6 +205,34 @@ golang-migrate's "nothing applied yet" sentinel is `-1`
 
 These are tracked by `golang-migrate` like everything else — no separate
 install step, no risk of forgetting it on a fresh database.
+
+## Full-Text Search Configuration
+
+`stores.products.lexemes` (the generated `tsvector` column full-text search
+runs against) uses a custom config, `public.spanish_unaccent`, added by
+`000008_add_spanish_unaccent_search_config`, instead of Postgres's built-in
+`spanish`.
+
+**Why:** `spanish`'s stemmer (`spanish_stem`) already folds the stress
+accents — á/é/í/ó/ú — so "camion" matches a product named "Camión" either
+way. It does **not** fold ñ, since that's a distinct base letter to the
+stemmer, not an accented vowel — searching "ninos" found nothing for a
+product named with "niños" until this config. `spanish_unaccent` chains the
+trusted `unaccent` extension before `spanish_stem` (`COPY = spanish`, then
+`ALTER ... WITH unaccent, spanish_stem`), which strips both kinds of
+diacritic before stemming.
+
+**Where it's used:** `beecore-stores`' search queries (`catalog_full_text_search.gotmpl`,
+`catalog_count_full_text_search.gotmpl`) call
+`websearch_to_tsquery('spanish_unaccent', $1)` — the query-side config must
+match the column's, or matching degrades (indexed and queried lexemes stop
+being directly comparable).
+
+**Migration mechanics:** generated columns can't be `ALTER`ed in place, so
+`000008` drops and re-adds `lexemes` against the new config — `STORED`
+means every existing row's value recomputes as part of that `ADD COLUMN`,
+with no separate backfill step and no data loss. `down.sql` reverses this
+back to plain `spanish` before dropping the config and the extension.
 
 ## Important: Timestamps
 
