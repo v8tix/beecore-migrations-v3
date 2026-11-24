@@ -1,3 +1,21 @@
+-- unaccent, pg_trgm, and vector are trusted extensions (installable
+-- without superuser). unaccent strips diacritics spanish_stem doesn't fold
+-- on its own: a/e/i/o/u strip either way via spanish_stem, but ene (n with
+-- a tilde) is a distinct base letter to it, not an accented vowel -- so
+-- "ninos" alone never matches a product named with "ninos" (with the
+-- tilde) under plain 'spanish'. Chaining unaccent before spanish_stem in a
+-- custom config fixes that both ways. See README "Full-Text Search
+-- Configuration" and "Hybrid Product Search".
+CREATE EXTENSION IF NOT EXISTS unaccent;
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+CREATE EXTENSION IF NOT EXISTS vector;
+
+CREATE TEXT SEARCH CONFIGURATION public.spanish_unaccent (COPY = spanish);
+
+ALTER TEXT SEARCH CONFIGURATION public.spanish_unaccent
+    ALTER MAPPING FOR hword, hword_part, word
+    WITH unaccent, spanish_stem;
+
 CREATE TABLE stores.stores
 (
     id            TEXT NOT NULL,
@@ -42,16 +60,32 @@ CREATE TABLE stores.products
     -- (0.4) via setweight, per Postgres's standard full-text ranking pattern.
     -- One GIN index instead of two — cheaper to maintain, same relative
     -- name-outranks-description ordering as the previous two-column design.
+    -- Built against spanish_unaccent (see extensions block above), not plain
+    -- 'spanish', so stress accents AND ene-with-tilde both fold.
     lexemes              TSVECTOR GENERATED ALWAYS AS (
-                             setweight(to_tsvector('spanish', COALESCE(name, '')), 'A') ||
-                             setweight(to_tsvector('spanish', COALESCE(description, '')), 'B')
+                             setweight(to_tsvector('spanish_unaccent', COALESCE(name, '')), 'A') ||
+                             setweight(to_tsvector('spanish_unaccent', COALESCE(description, '')), 'B')
                          ) STORED,
+    -- Semantic embedding (OpenAI text-embedding-3-small, 1536 dims).
+    -- Nullable: populated asynchronously after insert, not at write time --
+    -- see README "Hybrid Product Search". A product is searchable via
+    -- lexemes/trigram immediately; semantic ranking kicks in once this
+    -- backfills.
+    embedding            VECTOR(1536),
     PRIMARY KEY (id)
 );
 
 CREATE INDEX store_products_idx ON stores.products (store_id);
 CREATE INDEX idx_products_store_id_updated_at ON stores.products (store_id, updated_at DESC);
 CREATE INDEX idx_stores_products_lexemes ON stores.products USING GIN (lexemes);
+-- Trigram similarity: catches stopword collisions (e.g. "uno" is a Spanish
+-- stopword lexemes discards entirely) and typos that lexemes/tsquery can't,
+-- since trigram matching never consults a dictionary.
+CREATE INDEX idx_stores_products_name_trgm ON stores.products USING GIN (name gin_trgm_ops);
+CREATE INDEX idx_stores_products_description_trgm ON stores.products USING GIN (description gin_trgm_ops);
+-- cosine distance: OpenAI embeddings are normalized, so cosine is the
+-- standard/recommended distance for them (vs. L2 or inner product).
+CREATE INDEX idx_stores_products_embedding_hnsw ON stores.products USING hnsw (embedding vector_cosine_ops);
 
 CREATE TABLE stores.events
 (

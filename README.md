@@ -165,9 +165,8 @@ make migrations/prod/debug   # shows config without exposing the password
 | 000003 | `notifications` | User cache |
 | 000004 | `ordering` | Orders (incl. `store_id` + `UNIQUE(basket_id, store_id)` — natural idempotency key for CreateOrder retries), events, inbox/outbox |
 | 000005 | `payments` | Payments, invoices, inbox/outbox |
-| 000006 | `stores` | Stores, products, full-text search, events |
+| 000006 | `stores`, `public` | Stores, products, events, and the full hybrid product-search stack: `spanish_unaccent` FTS config, `pg_trgm` trigram indexes, `pgvector` `embedding` column + HNSW index (see "Hybrid Product Search" below) |
 | 000007 | `stores` | Adds `taxonomies` table + `products.category_id`/`category_name` |
-| 000008 | `stores`, `public` | Adds the `spanish_unaccent` search config (see below) |
 
 ## Custom SQL Functions
 
@@ -206,33 +205,63 @@ golang-migrate's "nothing applied yet" sentinel is `-1`
 These are tracked by `golang-migrate` like everything else — no separate
 install step, no risk of forgetting it on a fresh database.
 
-## Full-Text Search Configuration
+## Hybrid Product Search
 
-`stores.products.lexemes` (the generated `tsvector` column full-text search
-runs against) uses a custom config, `public.spanish_unaccent`, added by
-`000008_add_spanish_unaccent_search_config`, instead of Postgres's built-in
-`spanish`.
+`stores.products` carries three search signals, all built directly into
+`000006_create_stores_schema` (not layered on as later migrations — this
+repo has no data in production yet, so schema changes land in the migration
+that owns the table rather than accumulating retrofits):
 
-**Why:** `spanish`'s stemmer (`spanish_stem`) already folds the stress
+| Signal | Column/index | Catches | Misses |
+|---|---|---|---|
+| Stemmed full-text | `lexemes` (generated `tsvector`, GIN) | word-root matches, phrase/negation query syntax | stopword collisions, typos |
+| Trigram similarity | `pg_trgm` GIN indexes on `name`/`description` | stopword collisions, typos | meaning/synonyms |
+| Semantic embedding | `embedding vector(1536)`, HNSW index | synonyms, meaning | short exact brand/SKU precision |
+
+`beecore-stores` merges all three into one ranked result via Reciprocal Rank
+Fusion — see that repo's `CatalogRepository`.
+
+**`lexemes` uses `public.spanish_unaccent`, not Postgres's built-in
+`spanish`.** `spanish`'s stemmer (`spanish_stem`) already folds the stress
 accents — á/é/í/ó/ú — so "camion" matches a product named "Camión" either
 way. It does **not** fold ñ, since that's a distinct base letter to the
 stemmer, not an accented vowel — searching "ninos" found nothing for a
-product named with "niños" until this config. `spanish_unaccent` chains the
-trusted `unaccent` extension before `spanish_stem` (`COPY = spanish`, then
-`ALTER ... WITH unaccent, spanish_stem`), which strips both kinds of
-diacritic before stemming.
+product named with "niños" under plain `spanish`. `spanish_unaccent` chains
+the trusted `unaccent` extension before `spanish_stem` (`COPY = spanish`,
+then `ALTER ... WITH unaccent, spanish_stem`), which strips both kinds of
+diacritic before stemming. `beecore-stores`' search queries
+(`catalog_full_text_search.gotmpl`, `catalog_count_full_text_search.gotmpl`)
+call `websearch_to_tsquery('spanish_unaccent', $1)` — the query-side config
+must match the column's, or matching degrades.
 
-**Where it's used:** `beecore-stores`' search queries (`catalog_full_text_search.gotmpl`,
-`catalog_count_full_text_search.gotmpl`) call
-`websearch_to_tsquery('spanish_unaccent', $1)` — the query-side config must
-match the column's, or matching degrades (indexed and queried lexemes stop
-being directly comparable).
+**Trigram matching needs `word_similarity()`/`<%`, not plain
+`similarity()`/`%`.** Verified directly: `similarity('Juego de Barajas UNO',
+'uno')` scores `0.19` — below the default `0.3` threshold for `%` — because
+plain similarity compares whole-string trigram sets, and a short query gets
+diluted against a much longer product name. `word_similarity('uno', 'Juego
+de Barajas UNO')` scores `1.0`, since it compares the query against *words
+within* the longer string instead. The same `gin_trgm_ops` index accelerates
+both operators (confirmed via `EXPLAIN` with `enable_seqscan = off`), so
+this is a query-side choice, not an indexing one.
+
+**`embedding` is nullable and populated asynchronously**, not at insert
+time — `beecore-stores` calls OpenAI's embeddings API after `AddProduct`/
+`UpdateProduct` commits, via its existing outbox/domain-event pattern, so a
+product is searchable via `lexemes`/trigram immediately and gains semantic
+ranking once the embedding lands. Distance is cosine (`vector_cosine_ops`),
+the standard choice for OpenAI's normalized embeddings.
+
+**This requires the `pgvector/pgvector` Postgres image, not the stock
+`postgres` image** — `pgvector/pgvector` bundles the `vector` extension;
+plain `postgres:*-alpine*` only bundles `pg_trgm`/`unaccent` as contrib
+modules. See `beecore-charts/postgres/v18/values.yaml`. Switching images
+also means a uid change (70 → 999, Alpine vs. Debian) — not a
+drop-in replacement for an existing PVC with data already on it.
 
 **Migration mechanics:** generated columns can't be `ALTER`ed in place, so
-`000008` drops and re-adds `lexemes` against the new config — `STORED`
-means every existing row's value recomputes as part of that `ADD COLUMN`,
-with no separate backfill step and no data loss. `down.sql` reverses this
-back to plain `spanish` before dropping the config and the extension.
+if you ever need to change `lexemes`' config again, drop and re-add the
+column in the same migration — `STORED` recomputes every existing row's
+value as part of that `ADD COLUMN`, no separate backfill step.
 
 ## Important: Timestamps
 
