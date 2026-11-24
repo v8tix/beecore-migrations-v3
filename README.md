@@ -167,6 +167,7 @@ make migrations/prod/debug   # shows config without exposing the password
 | 000005 | `payments` | Payments, invoices, inbox/outbox |
 | 000006 | `stores`, `public` | Stores, products, events, and the full hybrid product-search stack: `spanish_unaccent` FTS config, `pg_trgm` trigram indexes, `pgvector` `embedding` column + HNSW index (see "Hybrid Product Search" below) |
 | 000007 | `stores` | Adds `taxonomies` table + `products.category_id`/`category_name` |
+| 000009 | database-level (no schema) | Tunes `pg_trgm.word_similarity_threshold` down to 0.3 (see "Hybrid Product Search" below) — note the gap: `000008` was absorbed into `000006` and no longer exists as its own file |
 
 ## Custom SQL Functions
 
@@ -243,6 +244,18 @@ de Barajas UNO')` scores `1.0`, since it compares the query against *words
 within* the longer string instead. The same `gin_trgm_ops` index accelerates
 both operators (confirmed via `EXPLAIN` with `enable_seqscan = off`), so
 this is a query-side choice, not an indexing one.
+
+**`<%`'s default threshold (`pg_trgm.word_similarity_threshold = 0.6`) is
+too strict for realistic typo tolerance**, tuned down to `0.3` by
+`000009_tune_trigram_similarity_threshold`. Verified: `word_similarity
+('uniclo', 'uniqlo')` — a single-letter swap in a 6-letter brand name —
+scores `0.43`, below the default. Set via `ALTER DATABASE ... SET`
+(database-level default, applied dynamically to whatever database the
+migration runs against via a `DO` block + `current_database()`), not a
+per-query `SET`: the GIN index only accelerates the `<%` *operator* (which
+reads this GUC), not a raw `word_similarity(...) > threshold` comparison —
+and a per-query session-level `SET` would leak across pooled connections,
+affecting unrelated queries on the same physical connection.
 
 **`embedding` is nullable and populated asynchronously**, not at insert
 time — `beecore-stores` calls OpenAI's embeddings API after `AddProduct`/
