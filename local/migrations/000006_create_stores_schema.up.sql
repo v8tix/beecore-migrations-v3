@@ -59,7 +59,6 @@ CREATE TABLE stores.products
     description          TEXT NOT NULL,
     sku                  TEXT NOT NULL,
     price                DECIMAL(9,2) NOT NULL,
-    category             TEXT,
     img_url              TEXT,
     video_url            TEXT,
     status               TEXT,
