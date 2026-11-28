@@ -30,6 +30,7 @@ CREATE TABLE ordering.events
     stream_version INT         NOT NULL,
     event_id       TEXT        NOT NULL,
     event_name     TEXT        NOT NULL,
+    event_version  INT         NOT NULL DEFAULT 1,
     event_data     BYTEA       NOT NULL,
     occurred_at    TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     causation_id   TEXT        NOT NULL,
@@ -45,17 +46,6 @@ CREATE INDEX idx_events_event_data_jsonb ON ordering.events USING GIN (bytea_to_
 CREATE INDEX idx_events_causation_id ON ordering.events (causation_id);
 CREATE INDEX idx_events_correlation_id ON ordering.events (correlation_id);
 CREATE INDEX idx_events_caused_by ON ordering.events (caused_by);
-
-CREATE TABLE ordering.snapshots
-(
-    stream_id        TEXT        NOT NULL,
-    stream_name      TEXT        NOT NULL,
-    stream_version   INT         NOT NULL,
-    snapshot_name    TEXT        NOT NULL,
-    snapshot_data    BYTEA       NOT NULL,
-    updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (stream_id, stream_name)
-);
 
 CREATE TABLE ordering.inbox
 (

@@ -7,7 +7,6 @@ DROP INDEX IF EXISTS baskets.basket_partition_unpublished_idx;
 DROP INDEX IF EXISTS baskets.basket_unpublished_idx;
 DROP TABLE IF EXISTS baskets.outbox;
 DROP TABLE IF EXISTS baskets.inbox;
-DROP TABLE IF EXISTS baskets.snapshots;
 DROP INDEX IF EXISTS baskets.idx_events_caused_by;
 DROP INDEX IF EXISTS baskets.idx_events_correlation_id;
 DROP INDEX IF EXISTS baskets.idx_events_causation_id;
