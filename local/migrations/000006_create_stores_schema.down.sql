@@ -22,6 +22,13 @@ DROP INDEX IF EXISTS stores.participating_stores_idx;
 DROP TABLE IF EXISTS stores.stores;
 
 DROP TEXT SEARCH CONFIGURATION IF EXISTS public.spanish_unaccent;
+
+DO $$
+BEGIN
+    EXECUTE format('ALTER DATABASE %I RESET pg_trgm.word_similarity_threshold', current_database());
+END
+$$;
+
 DROP EXTENSION IF EXISTS vector;
 DROP EXTENSION IF EXISTS pg_trgm;
 DROP EXTENSION IF EXISTS unaccent;
